@@ -15,17 +15,28 @@
 #SBATCH --open-mode=append
 #SBATCH --output=logs/infer_fnbm_v4_%x_%A_%a.out
 #SBATCH --error=logs/infer_fnbm_v4_%x_%A_%a.err
-#SBATCH --array=0-1%1
+#SBATCH --array=0-5%1
 #
-# Per-sequence test-split predictions from the two v4 best.pt checkpoints,
-# for the predicted-vs-actual figure (F1). Neither train.py nor
-# score_fnbm_run.py ever wrote these -- they only produce test_metrics.csv.
+# Per-sequence test-split predictions from v4 best.pt checkpoints, for the
+# predicted-vs-actual density figure (F1) and its per-sweep-cell grid.
+# Neither train.py nor score_fnbm_run.py ever wrote these -- they only
+# produce the three numbers in test_metrics.csv.
 #
 #     mkdir -p logs
-#     sbatch upstream_exon/slurm/infer_fnbm_v4.sbatch
+#     sbatch upstream_exon/slurm/infer_fnbm_v4.sbatch          # all tasks
+#     sbatch --array=0,1 upstream_exon/slurm/infer_fnbm_v4.sbatch   # just F1
 #
-# Task 0 = upstream (fnbm_o1_b1_v4_c5f128), task 1 = middle (fnbm_o1_syn70_v4).
-# Resumable: a task whose test_pred.csv already exists exits in seconds.
+# Tasks, in the order the sweep grid wants them:
+#   0  fnbm_o1_b1_v4_c5f128   upstream, 1e-5 / 128   <- the winner
+#   1  fnbm_o1_syn70_v4       middle,   1e-4 /  64
+#   2  fnbm_o1_b1_v4          upstream, 1e-4 /  64   <- sweep baseline
+#   3  fnbm_o1_b1_v4_c5       upstream, 1e-5 /  64
+#   4  fnbm_o1_b1_v4_f128     upstream, 1e-4 / 128
+#   5  fnbm_o1_b1_v4_s1       upstream, 1e-4 /  64, seed 1
+#
+# Tasks 0-1 are the two F1 panels; 2-5 fill the 2x2 sweep grid and the seed
+# replicate. Resumable: a task whose test_pred.csv already exists exits in
+# seconds, so re-running after adding seeds costs nothing for finished cells.
 
 set -euo pipefail
 
@@ -35,24 +46,41 @@ OUT_DIR=${OUT_DIR:-/scratch/yl12316/results/upstream-exon-fnbm}
 PYTHON_BIN=${PYTHON_BIN:-/scratch/yl12316/envs/fnbm/bin/python}
 BATCH=${BATCH:-1024}
 
-case "${SLURM_ARRAY_TASK_ID:-0}" in
-  0) RUN_NAME=fnbm_o1_b1_v4_c5f128
-     DATA_DIR=/scratch/yl12316/data/fnbm_upstream_1m
-     WANT_N=160000 ;;
-  1) RUN_NAME=fnbm_o1_syn70_v4
-     DATA_DIR=/scratch/yl12316/data/fnbm_middle_500k
-     WANT_N=80000 ;;
-  *) echo "FATAL: array task must be 0 or 1" >&2; exit 1 ;;
-esac
+# One entry per task id. Upstream unless the name says syn70.
+RUNS=(fnbm_o1_b1_v4_c5f128
+      fnbm_o1_syn70_v4
+      fnbm_o1_b1_v4
+      fnbm_o1_b1_v4_c5
+      fnbm_o1_b1_v4_f128
+      fnbm_o1_b1_v4_s1)
+
+TASK=${SLURM_ARRAY_TASK_ID:-0}
+RUN_NAME=${RUNS[$TASK]:-}
+[[ -n "$RUN_NAME" ]] || { echo "FATAL: no run for array task $TASK" >&2; exit 1; }
+
+if [[ "$RUN_NAME" == *syn70* ]]; then
+    DATA_DIR=/scratch/yl12316/data/fnbm_middle_500k
+    WANT_N=80000
+else
+    DATA_DIR=/scratch/yl12316/data/fnbm_upstream_1m
+    WANT_N=160000
+fi
+
+# A run that was never trained is SKIPPED, not fatal: the sweep seeds may not
+# all exist yet, and one missing cell must not fail the whole array.
+if [[ ! -f "$OUT_DIR/$RUN_NAME/best.pt" ]]; then
+    echo "SKIP: $OUT_DIR/$RUN_NAME/best.pt does not exist (run not trained yet)"
+    exit 0
+fi
 
 RUN_DIR="$OUT_DIR/$RUN_NAME"
-DEST="$REPO/outputs/upstream_exon/models/$RUN_NAME"
+DEST="$REPO/outputs/upstream_exon/sweep/$RUN_NAME"
 RAW="$RUN_DIR/test_pred.csv"
 
 cd "$REPO"
 mkdir -p logs "$DEST"
 
-for p in "$FNBM_REPO/infer.py" "$RUN_DIR/best.pt" "$DATA_DIR/test.csv" \
+for p in "$FNBM_REPO/infer.py" "$DATA_DIR/test.csv" \
          "$DATA_DIR/export_meta.json"; do
     [[ -e "$p" ]] || { echo "FATAL: missing $p" >&2; exit 1; }
 done
@@ -121,4 +149,4 @@ cp "$DATA_DIR/export_meta.json" "$DEST/export_meta.json"
 echo "done -> $DEST  (test_pred.csv + export_meta.json)"
 echo
 echo "now commit, from $REPO:"
-echo "    git add outputs/upstream_exon/models/$RUN_NAME"
+echo "    git add outputs/upstream_exon/sweep/$RUN_NAME"

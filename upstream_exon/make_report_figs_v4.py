@@ -556,92 +556,160 @@ def fig_e3():
 
 
 # =========================================================================
-# F1  predicted vs actual on the held-out test split, as 2-D density
+# F1 / F2  predicted vs actual on the held-out test split, as 2-D density
 #
-# Needs per-sequence predictions, which the training run writes on the
-# cluster and which are NOT part of the committed interpretation dump. Drop
-#     outputs/upstream_exon/models/fnbm_o1_b1_v4_c5f128/predictions.csv
-#     outputs/upstream_exon/models/fnbm_o1_syn70_v4/predictions.csv
-# (columns split,y_true,y_pred, in LOGIT units) and this renders. Missing
-# files are skipped with a message rather than crashing the whole run.
+# Needs per-sequence predictions. Neither train.py nor score_fnbm_run.py ever
+# wrote these -- they produce only the three numbers in test_metrics.csv. Get
+# them with upstream_exon/slurm/infer_fnbm_v4.sbatch, which leaves
+#     outputs/upstream_exon/sweep/<run>/test_pred.csv     (logit_average,pred_0)
+#     outputs/upstream_exon/sweep/<run>/export_meta.json
+# Both figures skip missing runs with a message instead of crashing the run.
+#
+# UNITS: test_pred.csv is in STANDARDIZED units, because export_fnbm_csv.py
+# ran with --center --standardize. Undoing that needs the scale as well as
+# the shift -- y_logit = y_std * target_scale + center_shift -- and both come
+# from that export's own export_meta.json, never typed in here.
 # =========================================================================
-PRED_RUNS = [
-    ("models/fnbm_o1_b1_v4_c5f128/predictions.csv",
-     "Upstream exon body (B1, 113 nt)", 0.3934, "best run: _c5f128"),
-    ("models/fnbm_o1_syn70_v4/predictions.csv",
-     "Middle exon body (syn70, 70 nt)", 0.8326, "baseline config"),
+SWEEP_DIR = ROOT / "outputs" / "upstream_exon" / "sweep"
+
+
+def load_pred(run: str):
+    """(y_logit, p_logit, reported_test_loss) for one run, or None."""
+    base = SWEEP_DIR / run
+    f, mj = base / "test_pred.csv", base / "export_meta.json"
+    if not (f.exists() and mj.exists()):
+        print(f"  SKIP {run}: need test_pred.csv + export_meta.json in {base}")
+        return None
+    d = pd.read_csv(f)
+    meta = json.loads(mj.read_text())
+    shift = float(meta["center_shift"])
+    scale = float(meta.get("target_scale", 1.0))
+    y_std = d["logit_average"].to_numpy(dtype=float)
+    p_std = d["pred_0"].to_numpy(dtype=float)
+    # R2 is invariant to the affine map, so report it from the standardized
+    # columns -- that is the number test_metrics.csv quotes.
+    mse_std = float(((p_std - y_std) ** 2).mean())
+    r2 = 1.0 - mse_std / y_std.var()
+    return y_std * scale + shift, p_std * scale + shift, mse_std, r2
+
+
+def _pred_panel(ax, y, p, bins=71):
+    lo, hi = float(min(y.min(), p.min())), float(max(y.max(), p.max()))
+    pad = 0.03 * (hi - lo)
+    lo, hi = lo - pad, hi + pad
+    e = np.linspace(lo, hi, bins)
+    mesh = dens2d(ax, y, p, e, e)
+    # equal axes and a 45-degree identity line: a pred-vs-actual panel on
+    # unequal axes makes any model look calibrated
+    ax.plot([lo, hi], [lo, hi], color=INK, lw=1.0, ls="--", zorder=4)
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    ax.set_aspect("equal")
+    grid(ax, "both")
+    return mesh
+
+
+F1_RUNS = [
+    ("fnbm_o1_b1_v4_c5f128", "Upstream exon body (B1, 113 nt)", "best: 1e-5 / 128"),
+    ("fnbm_o1_syn70_v4", "Middle exon body (syn70, 70 nt)", "baseline: 1e-4 / 64"),
 ]
 
 
 def fig_f1():
-    found = []
-    for rel, title, r2_run, tag in PRED_RUNS:
-        f = ROOT / "outputs" / "upstream_exon" / rel
-        if f.exists():
-            found.append((pd.read_csv(f), title, r2_run, tag))
-        else:
-            print(f"  SKIP F1: {f} not found")
+    found = [(r, t, tag, g) for r, t, tag in F1_RUNS
+             if (g := load_pred(r)) is not None]
     if not found:
-        print("  F1 not drawn -- no predictions.csv available")
+        print("  F1 not drawn -- no predictions available")
         return
-
-    fig, axes = plt.subplots(1, len(found), figsize=(5.2 * len(found), 4.5))
-    axes = np.atleast_1d(axes)
-    for ax, (d, title, r2_run, tag) in zip(axes, found):
-        d = d[d["split"] == "test"] if "split" in d.columns else d
-        y = d["y_true"].to_numpy(dtype=float)
-        p_ = d["y_pred"].to_numpy(dtype=float)
-        mse = float(((p_ - y) ** 2).mean())
-        r2 = 1.0 - mse / y.var()
-        r = float(np.corrcoef(y, p_)[0, 1])
-
-        # one shared square frame: a predicted-vs-actual panel is only honest
-        # on equal axes, because the identity line must be the 45 degrees the
-        # eye expects. Padded 3% so edge bins are not clipped.
-        lo, hi = float(min(y.min(), p_.min())), float(max(y.max(), p_.max()))
-        pad = 0.03 * (hi - lo)
-        lo, hi = lo - pad, hi + pad
-        bins = np.linspace(lo, hi, 71)
-
-        mesh = dens2d(ax, y, p_, bins, bins)
-        ax.plot([lo, hi], [lo, hi], color=INK, lw=1.0, ls="--", zorder=4)
-        ax.set_xlim(lo, hi)
-        ax.set_ylim(lo, hi)
-        ax.set_aspect("equal")
+    fig, axes = plt.subplots(1, len(found), figsize=(5.3 * len(found), 4.6))
+    for ax, (run, title, tag, (y, p, mse_std, r2)) in zip(np.atleast_1d(axes), found):
+        mesh = _pred_panel(ax, y, p)
         ax.set_title(f"{title}\n{tag}", fontsize=9.5, pad=8)
         ax.set_xlabel("ACTUAL logit_average  (AlphaGenome)")
-        grid(ax, "both")
         cb = fig.colorbar(mesh, ax=ax, fraction=0.045, pad=0.02)
         cb.set_label("sequences per bin", fontsize=7.4, color=INK2)
         cb.outline.set_visible(False)
         cb.ax.tick_params(labelsize=7, color=INK3, labelcolor=INK2)
         ax.text(0.04, 0.96, f"R\u00b2 = {r2:+.4f}", transform=ax.transAxes,
-                va="top", ha="left", fontsize=11, color=INK,
-                fontweight="semibold")
-        note(ax, f"r    = {r:+.4f}\n"
-                 f"MSE  = {mse:.4g}\n"
-                 f"n    = {len(d):,}\n"
-                 f"sd(y)= {y.std():.4g}",
+                va="top", fontsize=11, color=INK, fontweight="semibold")
+        note(ax, f"MSE  = {mse_std:.4f} (std)\n"
+                 f"RMSE = {np.sqrt(((p - y) ** 2).mean()):.4g} logit\n"
+                 f"n    = {len(y):,}",
              y=0.885, family="monospace")
-        if abs(r2 - r2_run) > 5e-3:
-            note(ax, f"!! R\u00b2 here differs from the run's reported "
-                     f"{r2_run:+.4f}\n   -- wrong checkpoint, split or units?",
-                 y=0.13, color="#b3391c", family="monospace")
-    axes[0].set_ylabel("PREDICTED logit_average  (FNBM)")
+    np.atleast_1d(axes)[0].set_ylabel("PREDICTED logit_average  (FNBM)")
     fig.suptitle("Predicted vs actual on the held-out test split",
                  fontsize=11, y=1.01, color=INK)
     fig.text(0.5, -0.07,
-             "2-D density, 70 x 70 bins, log count scale, equal axes, dashed identity line. "
-             "Each panel is on its OWN logit range:\nthe upstream target spans ~0.3 logit "
-             "and the middle one ~14, so the clouds are not to a common scale and the two "
-             "R\u00b2 are not comparable.",
+             "2-D density, 70 x 70 bins, log count scale, equal axes, dashed identity line. Each panel is on its "
+             "OWN logit range:\nthe upstream target spans ~0.3 logit and the middle one ~14, so the clouds are not "
+             "to a common scale and the two R\u00b2 are not comparable.",
              ha="center", fontsize=7.8, color=INK2, linespacing=1.5)
     save(fig, "F1_pred_vs_actual")
+
+
+# --- F2: the same panel, once per sweep cell ------------------------------
+# Laid out as the 2x2 factorial actually is -- conv_l2 down the rows, filter
+# count across the columns -- so a row effect and a column effect are read
+# off the grid rather than inferred from four bar heights.
+F2_GRID = [[("fnbm_o1_b1_v4", "1e-4 / 64"), ("fnbm_o1_b1_v4_f128", "1e-4 / 128")],
+           [("fnbm_o1_b1_v4_c5", "1e-5 / 64"), ("fnbm_o1_b1_v4_c5f128", "1e-5 / 128")]]
+
+
+def fig_f2():
+    cells = [[(tag, load_pred(r)) for r, tag in row] for row in F2_GRID]
+    if all(g is None for row in cells for _, g in row):
+        print("  F2 not drawn -- no sweep predictions available")
+        return
+    # one frame and one count scale for all four, or the panels are not
+    # comparable and the whole point of the grid is lost
+    allv = [v for row in cells for _, g in row if g for v in (g[0], g[1])]
+    lo, hi = min(a.min() for a in allv), max(a.max() for a in allv)
+    pad = 0.03 * (hi - lo)
+    e = np.linspace(lo - pad, hi + pad, 71)
+    vmax = max(np.histogram2d(g[0], g[1], bins=[e, e])[0].max()
+               for row in cells for _, g in row if g)
+
+    fig, axes = plt.subplots(2, 2, figsize=(8.6, 8.4), sharex=True, sharey=True)
+    mesh = None
+    for (ax, (tag, g)) in zip(axes.ravel(), [c for row in cells for c in row]):
+        if g is None:
+            ax.text(0.5, 0.5, f"{tag}\nnot run", transform=ax.transAxes,
+                    ha="center", va="center", fontsize=9, color=INK3)
+            ax.set_xticks([]); ax.set_yticks([])
+            continue
+        y, p, mse_std, r2 = g
+        mesh = dens2d(ax, y, p, e, e, vmax=vmax)
+        ax.plot([e[0], e[-1]], [e[0], e[-1]], color=INK, lw=1.0, ls="--", zorder=4)
+        ax.set_xlim(e[0], e[-1]); ax.set_ylim(e[0], e[-1])
+        ax.set_aspect("equal")
+        grid(ax, "both")
+        ax.set_title(f"conv_l2 {tag.split(' / ')[0]}  ·  "
+                     f"{tag.split(' / ')[1]} filters", fontsize=9.5, pad=7)
+        ax.text(0.04, 0.96, f"R\u00b2 = {r2:+.4f}", transform=ax.transAxes,
+                va="top", fontsize=10.5, color=INK, fontweight="semibold")
+    for ax in axes[1]:
+        ax.set_xlabel("ACTUAL logit_average")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("PREDICTED logit_average")
+    if mesh is not None:
+        cb = fig.colorbar(mesh, ax=axes, fraction=0.03, pad=0.02, extend="max")
+        cb.set_label("sequences per bin", fontsize=8, color=INK2)
+        cb.outline.set_visible(False)
+        cb.ax.tick_params(labelsize=7, color=INK3, labelcolor=INK2)
+    fig.suptitle("Where the sweep's +0.029 R\u00b2 actually comes from",
+                 fontsize=11, y=0.95, color=INK)
+    fig.text(0.5, 0.03,
+             "Upstream library, held-out test split. All four panels share one frame and one count scale, so they "
+             "are directly\ncomparable: rows are conv_kernel_l2_penalty, columns are filter count. Four R\u00b2 "
+             "numbers say the gain exists;\nthese say whether it comes from tightening the bulk of the cloud or "
+             "from the tails.",
+             ha="center", fontsize=7.8, color=INK2, linespacing=1.5)
+    save(fig, "F2_pred_vs_actual_sweep_grid")
 
 
 if __name__ == "__main__":
     print(f"writing to {OUT}")
     for fn in (fig_c1, fig_c2, fig_c3, fig_b1, fig_d1, fig_d2,
-               fig_a1, fig_a2, fig_e1, fig_e2, fig_e3, fig_f1):
+               fig_a1, fig_a2, fig_e1, fig_e2, fig_e3, fig_f1, fig_f2):
         fn()
     print("done")
