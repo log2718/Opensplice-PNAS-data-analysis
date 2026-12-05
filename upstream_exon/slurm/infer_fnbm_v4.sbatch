@@ -45,6 +45,8 @@ FNBM_REPO=${FNBM_REPO:-/scratch/yl12316/factorized-model-iterations}
 OUT_DIR=${OUT_DIR:-/scratch/yl12316/results/upstream-exon-fnbm}
 PYTHON_BIN=${PYTHON_BIN:-/scratch/yl12316/envs/fnbm/bin/python}
 BATCH=${BATCH:-1024}
+# Triton fast paths OFF by default, exactly as train_fnbm_v4.sbatch does.
+NO_TRITON=${NO_TRITON:-1}
 
 # One entry per task id. Upstream unless the name says syn70.
 RUNS=(fnbm_o1_b1_v4_c5f128
@@ -81,7 +83,8 @@ cd "$REPO"
 mkdir -p logs "$DEST"
 
 for p in "$FNBM_REPO/infer.py" "$DATA_DIR/test.csv" \
-         "$DATA_DIR/export_meta.json"; do
+         "$DATA_DIR/export_meta.json" \
+         "$REPO/upstream_exon/fnbm/infer_reference_kernels.py"; do
     [[ -e "$p" ]] || { echo "FATAL: missing $p" >&2; exit 1; }
 done
 
@@ -97,11 +100,22 @@ fi
 if [[ -f "$RAW" ]]; then
     echo "--- raw predictions already present, skipping infer.py ---"
 else
-    echo "--- infer.py: $RUN_DIR on $DATA_DIR/test.csv ---"
-    cd "$FNBM_REPO"
-    srun "$PYTHON_BIN" infer.py "$RUN_DIR" \
-        --csv "$DATA_DIR/test.csv" --batch_size "$BATCH" --output "$RAW"
-    cd "$REPO"
+    echo "--- infer.py: $RUN_DIR on $DATA_DIR/test.csv  (NO_TRITON=$NO_TRITON) ---"
+    if [[ "$NO_TRITON" == "1" ]]; then
+        # Triton's first kernel launch JIT-compiles cuda_utils.so with gcc,
+        # which needs Python.h. python3.12-devel is NOT installed on Torch
+        # compute nodes, so that compile dies. The reference PyTorch path is
+        # also what TRAINING used (train_fnbm_v4.sbatch defaults NO_TRITON=1),
+        # so this is the same arithmetic the checkpoint was fitted with.
+        srun "$PYTHON_BIN" "$REPO/upstream_exon/fnbm/infer_reference_kernels.py" \
+            "$FNBM_REPO" "$RUN_DIR" \
+            --csv "$DATA_DIR/test.csv" --batch_size "$BATCH" --output "$RAW"
+    else
+        cd "$FNBM_REPO"
+        srun "$PYTHON_BIN" infer.py "$RUN_DIR" \
+            --csv "$DATA_DIR/test.csv" --batch_size "$BATCH" --output "$RAW"
+        cd "$REPO"
+    fi
 fi
 
 # --- trim + verify ---------------------------------------------------------
