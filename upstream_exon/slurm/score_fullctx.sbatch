@@ -128,8 +128,10 @@ if [[ ! -f ExonSkip7_Lib2_text.txt ]]; then
     exit 1
 fi
 
+# DSDIR may be overridden for an alternative middle-exon arm, whose library
+# lives in its own directory but uses the same slot geometry.
 case "$LIBRARY" in
-  upstream) DSDIR=outputs/upstream_exon/fullctx_upstream_1m ; N_TOTAL=1000000 ;;
+  upstream) DSDIR=${DSDIR:-outputs/upstream_exon/fullctx_upstream_1m} ; N_TOTAL=${N_TOTAL:-1000000} ;;
   middle)   DSDIR=outputs/upstream_exon/fullctx_middle_500k ; N_TOTAL=500000  ;;
   *) echo "FATAL: LIBRARY must be upstream or middle, got '$LIBRARY'" >&2; exit 1 ;;
 esac

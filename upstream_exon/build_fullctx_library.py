@@ -131,6 +131,13 @@ def main() -> int:
     ap.add_argument("-n", type=int, default=5_000,
                     help="sample size for --validate-only")
     ap.add_argument("--out-dir", type=Path, default=None)
+    ap.add_argument("--middle-exon", default=None,
+                    help="sequence_id of the fixed middle exon for a b1 "
+                         "library, overriding fullctx_lib.PRIMARY_EXON. Only "
+                         "70-nt exons are accepted: the construct geometry "
+                         "(CONTEXT_LEN, acceptor 6128, donor 6203) is "
+                         "asserted against recorded constants, so a different "
+                         "length shifts the donor and trips those assertions.")
     args = ap.parse_args()
 
     cfg = LIBRARIES[args.library]
@@ -138,8 +145,25 @@ def main() -> int:
     n_total = args.n if args.validate_only else cfg["n_total"]
     length, slot = cfg["length"], cfg["slot"]
 
+    middle_exon_id = args.middle_exon or F.PRIMARY_EXON
     exons = pd.read_csv(OUT / "b1_pilot_exons.csv")
-    syn_primary = dict(zip(exons.sequence_id, exons.synthetic_70mer))[F.PRIMARY_EXON]
+    by_id = dict(zip(exons.sequence_id, exons.synthetic_70mer))
+    if middle_exon_id not in by_id:
+        # Not in the 7-exon pilot table -- fall back to the full generated
+        # library, which is deterministic from its seed.
+        import synthetic_context_lib as L
+        lib = L.generate_synthetic_library()
+        by_id = dict(zip(lib.sequence_id, lib.synthetic_70mer))
+        if middle_exon_id not in by_id:
+            sys.exit(f"FATAL: middle exon {middle_exon_id!r} is in neither "
+                     f"b1_pilot_exons.csv nor the generated library.")
+    syn_primary = by_id[middle_exon_id]
+    if len(syn_primary) != 70:
+        sys.exit(f"FATAL: {middle_exon_id} is {len(syn_primary)} nt, not 70. "
+                 f"The recorded geometry (acceptor {F.GEOMETRY['acceptor']}, "
+                 f"donor {F.GEOMETRY['donor']}, context {F.CONTEXT_LEN}) "
+                 f"assumes a 70-nt body; a different length needs "
+                 f"fullctx_lib to DERIVE those positions, not assert them.")
     native_b1 = SP.pnas_blocks8()["B1"]
 
     print("=" * 72)
@@ -153,7 +177,7 @@ def main() -> int:
         print(f"  splits             " + "  ".join(
             f"{k} {v:,}" for k, v in cfg["splits"].items()))
     print(f"  held fixed         "
-          + (f"middle exon = {F.PRIMARY_EXON}" if slot == "b1"
+          + (f"middle exon = {middle_exon_id}" if slot == "b1"
              else "B1 = native PNAS"))
     print(f"  context            {F.CONTEXT_LEN:,} nt, "
           f"acceptor {F.GEOMETRY['acceptor']}, donor {F.GEOMETRY['donor']}")
@@ -253,7 +277,7 @@ def main() -> int:
             F.load_context().encode("ascii")).hexdigest(),
         "context_len": F.CONTEXT_LEN,
         "geometry": F.GEOMETRY,
-        "fixed_middle_exon": F.PRIMARY_EXON if slot == "b1" else None,
+        "fixed_middle_exon": middle_exon_id if slot == "b1" else None,
         "fixed_b1": "native_pnas" if slot == "syn70" else None,
         "target": "logit_average = logit((usage_acceptor + usage_donor)/2)",
         "output_type": "SPLICE_SITE_USAGE",

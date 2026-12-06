@@ -399,6 +399,10 @@ def main() -> int:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--flush-every", type=int, default=500)
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--data-dir", type=Path, default=None,
+                    help="library directory to scan, overriding the one "
+                         "implied by --library. Needed for an alternative "
+                         "middle-exon arm, whose manifest lives elsewhere.")
     ap.add_argument("--no-junctions", action="store_true",
                     help="skip the splice_junctions pass (halves compute; "
                          "leaves only motif + usage evidence for cryptic "
@@ -409,7 +413,7 @@ def main() -> int:
     import local_backend as LB
 
     cfg = LIBRARIES[args.library]
-    dsdir = OUT / cfg["dirname"]
+    dsdir = args.data_dir or (OUT / cfg["dirname"])
     manifest = dsdir / "manifest.csv"
     slot = cfg["slot"]
     out_csv = args.out or (dsdir / f"cryptic_fullctx_{args.n}.csv")

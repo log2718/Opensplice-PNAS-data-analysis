@@ -697,8 +697,8 @@ def fig_f2():
         cb.outline.set_visible(False)
         cb.ax.tick_params(labelsize=7, color=INK3, labelcolor=INK2)
     fig.suptitle("Where the sweep's +0.029 R\u00b2 actually comes from",
-                 fontsize=11, y=0.95, color=INK)
-    fig.text(0.5, 0.03,
+                 fontsize=11, y=0.94, color=INK)
+    fig.text(0.5, -0.02,
              "Upstream library, held-out test split. All four panels share one frame and one count scale, so they "
              "are directly\ncomparable: rows are conv_kernel_l2_penalty, columns are filter count. Four R\u00b2 "
              "numbers say the gain exists;\nthese say whether it comes from tightening the bulk of the cloud or "
