@@ -1,0 +1,25 @@
+{
+  "sequence_column": "syn70",
+  "target_column": "logit_average",
+  "input_length": 70,
+  "center_shift": 2.0376640515605935,
+  "target_scale": 2.9168114923755106,
+  "source": "outputs/upstream_exon/fullctx_middle_500k/ag_results.csv",
+  "splits": {
+    "train": {
+      "n": 400000,
+      "mean": 8.981260180007666e-17,
+      "var_pop": 1.0
+    },
+    "valid": {
+      "n": 20000,
+      "mean": 0.003638227631461738,
+      "var_pop": 1.0009074673022003
+    },
+    "test": {
+      "n": 80000,
+      "mean": -0.0028746810561981768,
+      "var_pop": 1.0036924912783611
+    }
+  }
+}
