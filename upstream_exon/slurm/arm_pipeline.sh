@@ -13,6 +13,12 @@
 #     bash upstream_exon/slurm/arm_pipeline.sh med70 syn_a5.0_01804
 #     bash upstream_exon/slurm/arm_pipeline.sh med70 syn_a5.0_01804 --go
 #
+# For an arm whose library already exists under another name, pass DSDIR:
+#
+#     DSDIR=outputs/upstream_exon/fullctx_upstream_1m \
+#         bash upstream_exon/slurm/arm_pipeline.sh high70 syn_a5.0_00482 \
+#         --from=cryptic
+#
 # Without --go it PRINTS the commands and submits nothing. With --go it
 # submits them, wiring each step's --dependency to the previous job id.
 #
@@ -38,7 +44,12 @@ done
 REPO=${REPO:-/scratch/yl12316/Opensplice-PNAS-data-analysis}
 AGPY=${AGPY:-/scratch/yl12316/envs/alphagenome/bin/python}
 N=${N:-1000000}
-DSDIR="outputs/upstream_exon/fullctx_${ARM}"
+# An arm's library directory defaults to its own name, but an EXISTING arm
+# keeps whatever directory it was built in. high70 is already labelled as
+# outputs/upstream_exon/fullctx_upstream_1m, so pass that in rather than
+# symlinking a second name onto it -- the provenance then says plainly which
+# directory the scan read.
+DSDIR=${DSDIR:-outputs/upstream_exon/fullctx_${ARM}}
 CLEANDIR="${DSDIR}_clean"
 RUN_NAME="fnbm_o1_b1_${ARM}_c5f128"
 
@@ -63,6 +74,14 @@ cd "$REPO"
 
 say "ARM $ARM   middle exon $EXON   n=$N"
 echo "library dir : $DSDIR"
+if [[ "$FROM" != "build" && ! -d "$DSDIR" ]]; then
+    echo
+    echo "FATAL: $DSDIR does not exist, and --from=$FROM skips the build." >&2
+    echo "       An already-labelled arm lives in its own directory; pass it:" >&2
+    echo "         DSDIR=outputs/upstream_exon/fullctx_upstream_1m \\" >&2
+    echo "             bash \$0 $ARM $EXON --from=$FROM" >&2
+    exit 1
+fi
 echo "clean dir   : $CLEANDIR"
 echo "run name    : $RUN_NAME   ($SWEEP_ENV)"
 [[ "$GO" == "1" ]] || echo $'\n(dry run -- nothing is submitted; add --go to submit)'
@@ -91,7 +110,14 @@ for step in $order; do
 
     cryptic)
         say "3. cryptic scan over EVERY row  (filter needs all rows, not 10k)"
-        run cryptic sbatch "${DEP[@]+"${DEP[@]}"}" \
+        # cryptic_fullctx.sbatch is capped at --time=02:00:00 and has no
+        # self-chaining of its own, but it IS resumable: it reads the output
+        # CSV for row_ids already scanned and flushes on SIGUSR1 before the
+        # wall. A %1 array therefore chains it exactly the way
+        # score_fullctx.sbatch chains itself -- each task resumes where the
+        # wall stopped the last. 1M rows needs ~14 h, so 8 x 2 h with one
+        # spare; tasks after the scan completes exit in seconds.
+        run cryptic sbatch "${DEP[@]+"${DEP[@]}"}" --array=0-7%1 \
             --export=ALL,LIBRARY=upstream,N="$N" \
             upstream_exon/slurm/cryptic_fullctx.sbatch \
             --data-dir "$DSDIR" --out "$DSDIR/cryptic_full.csv" ;;
